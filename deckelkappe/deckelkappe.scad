@@ -1,6 +1,6 @@
 // Aufsteckkappe fuer Deckel D40 mit durchgehender Oeffnung D26 fuer Aufkleber D25
 // Alle Masse in mm. Parameter bei Bedarf anpassen.
-deckel_d      = 40.0;   // Aussendurchmesser Deckel
+deckel_d      = 40.0;   // Aussendurchmesser Deckel (40 oder 35)
 spiel         = 0.4;    // Durchmesserspiel (0.2 = strammer, 0.6 = lockerer)
 wand          = 2.0;    // Wandstaerke Mantel
 mantel_h      = 8.0;    // Innenhoehe (wie weit die Kappe uebergreift)
