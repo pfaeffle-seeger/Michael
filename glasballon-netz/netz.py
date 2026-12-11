@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """
-Tragenetz "Blume des Lebens" fuer eine 2-L-Ballonflasche (D 170 mm).
+Tragekorb "Blume des Lebens" fuer den 5-L-Glasballon (D 180,7 mm).
 Erzeugt ein druckfertiges STL fuer TPU (flexibel).
+
+Varianten:
+  python3 netz.py               -> Netz (durchbrochen), glasballon_netz.stl
+  python3 netz.py geschlossen   -> geschlossener Korb mit je einer Blume des
+                                   Lebens (D 80 mm) vorne und hinten,
+                                   glasballon_geschlossen.stl
 
 Aufbau:
   * Boden: klassische Blume des Lebens (19 Kreise); Fuss schmiegt sich innen
@@ -48,6 +54,17 @@ OESE_ABSTAND = 16.0   # Abstand der Oesen eines Paares (Mitte-Mitte)
 KREIS_SEG   = 96
 REFINE      = 1.5
 OUT         = "glasballon_netz.stl"
+# --- geschlossene Variante ---
+GESCHLOSSEN = len(sys.argv) > 1 and sys.argv[1].startswith("geschl")
+BLUME_D     = 80.0    # Durchmesser der Blumen vorne/hinten
+BLUME_LINIE = 2.6
+BLUME_HOEHE = None    # Mittelpunkt ueber Unterkante; None = Mitte des geraden Teils
+LUEFTUNG_D  = 12.0    # Loch mitte Boden: Luft entweicht beim Einsetzen, Wasser laeuft ab
+if GESCHLOSSEN:
+    SPIEL = -1.0      # geschlossene Huelle: etwas weniger stramm (Reibung)
+    STEGE = 0
+    OUT = "glasballon_geschlossen.stl"
+OESEN_WINKEL = [0.0, 180.0] if GESCHLOSSEN else None   # Oesenpaare links/rechts
 # -------------------------------------------
 
 # ---- Profil (Innenflaeche des Netzes) als glatte Kurve ----
@@ -79,6 +96,32 @@ def ring(cx, cy, rad, w, seg=KREIS_SEG):
 def polys(g):
     if g.is_empty: return []
     return list(g.geoms) if hasattr(g, "geoms") else [g]
+
+def blume_loecher(cx, cy, R_bl, w):
+    """Klassische Blume des Lebens (19 Kreise) als Loecher; R_bl = Aussenradius."""
+    rb = (R_bl - w/2) / 3.0
+    centers = [(0, 0)]
+    for k in range(6):
+        t = math.radians(60*k + 30)
+        centers += [(rb*math.cos(t), rb*math.sin(t)), (2*rb*math.cos(t), 2*rb*math.sin(t))]
+        t2 = math.radians(60*k)
+        centers.append((math.sqrt(3)*rb*math.cos(t2), math.sqrt(3)*rb*math.sin(t2)))
+    lines = unary_union([ring(cx + x, cy + y, rb, w) for x, y in centers])
+    inner = Point(cx, cy).buffer(3*rb - w/2, 64)
+    return [h for h in polys(inner.difference(lines)) if h.area > 2], rb
+
+def geschlossen_cs():
+    y_lo, y_hi = Y0, Y1
+    h_c = BLUME_HOEHE - BODEN_DICKE if BLUME_HOEHE else (PROFIL[-1][0] + H_IN - RAND_HOEHE) / 2
+    holes = []
+    for u in (C/4, 3*C/4):                       # vorne / hinten (90 / 270 Grad)
+        hl, rb = blume_loecher(u, s_at(h_c), BLUME_D/2, BLUME_LINIE)
+        holes += hl
+    contours = [np.array(orient(box(0, y_lo, C, y_hi), 1).exterior.coords[:-1])]
+    for h in holes:
+        contours.append(np.array(orient(h, 1).exterior.coords[:-1])[::-1])
+    print("Blumen: Mitte %.0f mm ueber Boden, Kreisradius %.1f" % (h_c + BODEN_DICKE, rb))
+    return m3.CrossSection(contours), len(holes)
 
 # ---------- Mantel (Abwicklung u in [0,C], y in [Y0,HOEHE]) ----------
 def mantel_cs():
@@ -183,6 +226,10 @@ def fuss():
 
 def boden():
     r0 = PR[0]
+    if GESCHLOSSEN:
+        c = m3.CrossSection([np.array(orient(Point(0,0).buffer(r0 - 3.0, 128), 1).exterior.coords[:-1]),
+                             np.array(orient(Point(0,0).buffer(LUEFTUNG_D/2, 48), 1).exterior.coords[:-1])[::-1]])
+        return m3.Manifold.extrude(c, BODEN_DICKE), 0.0
     rb = (r0 - 2.0) / 3.0
     R_out = r0 - 3.0
     centers = [(0, 0)]
@@ -201,7 +248,7 @@ def boden():
     return m3.Manifold.extrude(m3.CrossSection(contours), BODEN_DICKE), rb
 
 def main():
-    cs, nh = mantel_cs()
+    cs, nh = geschlossen_cs() if GESCHLOSSEN else mantel_cs()
     print("Umfang %.1f, Kreisradius %.1f, Loecher %d" % (C, r, nh))
     flat = m3.Manifold.extrude(cs, WAND)            # z = 0..WAND (radial)
     # extrude: Profil in xy, Hoehe z  -> (u, y, z) passt direkt
@@ -219,8 +266,8 @@ def main():
     netz = m3.Manifold.batch_boolean([mantel, bod, fuss(), rand], m3.OpType.Add)
     # Oesen radial durch den Rand
     cuts = []
-    for k in range(max(STEGE, 1) if STEGE else 4):
-        base = 360.0 * k / (STEGE or 4)
+    winkel = OESEN_WINKEL or [360.0 * k / (STEGE or 4) for k in range(STEGE or 4)]
+    for base in winkel:
         offs = [0.0] if OESEN_PRO_STEG == 1 else [-OESE_ABSTAND/2, OESE_ABSTAND/2]
         for o in offs:
             ang = base + math.degrees(o / R)
