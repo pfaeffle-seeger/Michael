@@ -4,7 +4,8 @@ Tragenetz "Blume des Lebens" fuer eine 2-L-Ballonflasche (D 170 mm).
 Erzeugt ein druckfertiges STL fuer TPU (flexibel).
 
 Aufbau:
-  * Boden: klassische Blume des Lebens (19 Kreise) in einem Ring
+  * Boden: klassische Blume des Lebens (19 Kreise); Fuss schmiegt sich innen
+    an die Bodenrundung der Flasche, aussen 45 Grad (stuetzfrei druckbar)
   * Mantel: Blume-des-Lebens-Netz, nahtlos um den Zylinder gewickelt
   * Tragestege: senkrechte Stege vom Boden bis zum Rand (Lastpfad fuer 7 kg)
   * Rand: verstaerkter Ring auf Schulterhoehe mit Oesen fuer die Kordel
@@ -19,34 +20,57 @@ from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
 
 # ---------------- Parameter ----------------
-FLASCHE_D   = 170.0   # Aussendurchmesser Glasballon
-SPIEL       = -1.0    # Innen-D = FLASCHE_D + SPIEL (negativ = stramm, TPU dehnt)
-HOEHE       = 240.0   # Gesamthoehe bis zur Schulter (Unterkante Boden -> Oberkante Rand)
-WAND        = 2.6     # Wanddicke Netz (radial)
-LINIE       = 3.0     # Linienbreite der Kreisboegen
-N_PERIODEN  = 10      # Musterperioden rundherum (10 -> Kreisradius ~30 mm)
-STEGE       = 4       # senkrechte Tragestege (0 = aus); = Anzahl Oesen
-STEG_BREITE = 8.0
-BODEN_DICKE = 3.0
-BODEN_LINIE = 3.5
-BODEN_RING  = 7.0     # massiver Aussenring am Boden
-BODEN_UEBERSTAND = 1.0  # Boden steht aussen etwas ueber (Standfuss)
-BAND_UNTEN  = 6.0     # massives Band ueber dem Boden
-RAND_HOEHE  = 22.0    # massiver Rand oben
-RAND_DICKE  = 4.5     # Randdicke radial (verstaerkt)
+# Flasche: Vetri Speciali "Dama Olio Pesante New 500" (5 L), Datenblatt:
+#   Durchmesser 180,7 mm, Hoehe 340,5 mm, Glas 1750 g -> gefuellt ca. 6,8 kg
+FLASCHE_D   = 180.7   # Aussendurchmesser Glasballon (zyl. Teil)
+SPIEL       = -2.0    # Innen-D = FLASCHE_D + SPIEL (negativ = stramm; TPU 75A dehnt leicht)
+# Bodenkontur der Flasche: (Hoehe ueber Standflaeche, Radius) in mm.
+# Aus dem Produktfoto des Datenblatts abgenommen -> bei Bedarf nachmessen!
+PROFIL = [(0.0, 58.0), (1.0, 62.5), (2.5, 65.0), (5.0, 67.2), (8.0, 68.8),
+          (12.0, 70.0), (15.0, 72.2), (21.0, 76.2), (27.0, 80.1), (33.0, 82.5),
+          (39.0, 84.9), (45.0, 86.4), (51.0, 88.0), (57.0, 89.6), (66.0, 90.35)]
+HOEHE       = 240.0   # Gesamthoehe (Unterkante Boden -> Oberkante Rand)
+WAND        = 3.0     # Wanddicke Netz
+LINIE       = 3.4     # Linienbreite der Kreisboegen
+N_PERIODEN  = 10      # Musterperioden rundherum (10 -> Kreisradius ~32 mm)
+STEGE       = 4       # senkrechte Tragestege (= Anzahl Oesenpaare)
+STEG_BREITE = 14.0
+BODEN_DICKE = 3.5
+BODEN_LINIE = 3.4
+FUSS_HOEHE  = 8.0     # massiver Fuss: innen Flaschenkontur, aussen 45 Grad (stuetzfrei)
+BAND_UNTEN  = 5.0     # massives Band ueber dem Fuss
+RAND_HOEHE  = 26.0    # massiver Rand oben
+RAND_DICKE  = 6.0     # Randdicke radial (verstaerkt)
 OESE_D      = 7.0     # Oesen fuer Kordel (4-5 mm Kordel)
-OESE_LAGE   = 11.0    # Oesenmitte unter Oberkante
-OESEN_PRO_STEG = 1    # Oesen je Steg (1 oder 2 nebeneinander)
-KREIS_SEG   = 96      # Aufloesung der Kreise
-REFINE      = 1.5     # max. Kantenlaenge vor dem Wickeln
+OESE_LAGE   = 12.0    # Oesenmitte unter Oberkante
+OESEN_PRO_STEG = 2    # 2 Oesen je Steg -> Kordel laeuft durch beide, Last verteilt
+OESE_ABSTAND = 16.0   # Abstand der Oesen eines Paares (Mitte-Mitte)
+KREIS_SEG   = 96
+REFINE      = 1.5
 OUT         = "glasballon_netz.stl"
 # -------------------------------------------
 
-R  = (FLASCHE_D + SPIEL) / 2.0      # Innenradius
-C  = 2 * math.pi * R                # Umfang (Abwicklung)
-a  = C / (2 * N_PERIODEN)           # Spaltenabstand
-r  = a * 2 / math.sqrt(3)           # Kreisradius (Gitter senkrecht ausgerichtet)
-Y0 = BODEN_DICKE - 0.4              # Mantel beginnt im Boden (Ueberlappung)
+# ---- Profil (Innenflaeche des Netzes) als glatte Kurve ----
+def _profil():
+    hp, rp = np.array(PROFIL).T
+    h = np.arange(0.0, HOEHE + 5, 0.05)
+    rr = np.interp(h, hp, rp)
+    k = np.exp(-0.5 * (np.arange(-60, 61) * 0.05 / 1.0) ** 2); k /= k.sum()   # glaetten
+    rr = np.convolve(np.pad(rr, 60, mode="edge"), k, "valid")
+    rr = rr * (FLASCHE_D / 2) / rp[-1] + SPIEL / 2      # auf Datenblatt-D skalieren
+    ds = np.hypot(np.diff(rr), np.diff(h)); s = np.concatenate([[0], np.cumsum(ds)])
+    dr = np.gradient(rr, s); dh = np.gradient(h, s)
+    nn = np.hypot(dr, dh)
+    return h, rr, s, dh / nn, -dr / nn        # Normale aussen (Nr, Nh)
+PH, PR, PS, PNR, PNH = _profil()
+R  = PR[-1]                          # Innenradius zylindrischer Teil
+C  = 2 * math.pi * R
+a  = C / (2 * N_PERIODEN)
+r  = a * 2 / math.sqrt(3)
+H_IN = HOEHE - BODEN_DICKE           # Hoehe der Flasche im Netz (ab Standflaeche)
+s_at = lambda hh: float(np.interp(hh, PH, PS))
+Y0 = s_at(2.0)                       # Mantel beginnt im Fuss
+Y1 = s_at(H_IN)
 
 def ring(cx, cy, rad, w, seg=KREIS_SEG):
     return Point(cx, cy).buffer(rad + w/2, seg//4).difference(
@@ -58,7 +82,7 @@ def polys(g):
 
 # ---------- Mantel (Abwicklung u in [0,C], y in [Y0,HOEHE]) ----------
 def mantel_cs():
-    y_lo, y_hi = Y0, HOEHE
+    y_lo, y_hi = Y0, Y1
     lines = []
     ncols = 2 * N_PERIODEN
     jmin = int((y_lo - 2*r) / r) - 1
@@ -77,8 +101,8 @@ def mantel_cs():
     ribs = unary_union(ribs) if ribs else Polygon()
     dom = box(-3*r, y_lo, C + 3*r, y_hi)
     holes_all = polys(dom.difference(lines).difference(ribs))
-    band_lo = Y0 + BAND_UNTEN
-    band_hi = HOEHE - RAND_HOEHE
+    band_lo = s_at(FUSS_HOEHE) + BAND_UNTEN
+    band_hi = s_at(H_IN - RAND_HOEHE)
     holes = []
     for h in holes_all:
         if h.area < 4: continue
@@ -132,15 +156,35 @@ def wickeln(man):
     used = np.unique(F); newidx = -np.ones(len(V), np.int64); newidx[used] = np.arange(len(used))
     V = V[used]; F = newidx[F]
     th = V[:, 0] / R
-    rho = R + V[:, 2]
-    W = np.column_stack([rho*np.cos(th), rho*np.sin(th), V[:, 1]])
+    sv, zv = V[:, 1], V[:, 2]
+    rho = np.interp(sv, PS, PR) + zv * np.interp(sv, PS, PNR)
+    hz  = np.interp(sv, PS, PH) + zv * np.interp(sv, PS, PNH) + BODEN_DICKE
+    W = np.column_stack([rho*np.cos(th), rho*np.sin(th), hz])
     out = m3.Manifold(m3.Mesh(vert_properties=W.astype(np.float32), tri_verts=F.astype(np.uint32)))
     print("Mantel status:", out.status())
     return out
 
+def fuss():
+    """Rotationskoerper: innen Flaschenkontur, aussen max. 45 Grad Ueberhang."""
+    hh = np.linspace(0, FUSS_HOEHE, 161)
+    # Aussenkontur der Netzwand als Funktion der Hoehe
+    out_r = PR + WAND * PNR; out_h = PH + WAND * PNH
+    g = np.interp(hh, out_h, out_r) - 0.3
+    env = np.array([max(g[i:] - (hh[i:] - hh[i])) for i in range(len(hh))])
+    r_in = np.interp(hh, PH, PR) + 0.3
+    r0 = PR[0]
+    pts = [(r0 - 4, -BODEN_DICKE), (env[0] - BODEN_DICKE, -BODEN_DICKE)]
+    pts += [(env[i], hh[i]) for i in range(len(hh))]
+    pts += [(r_in[i], hh[i]) for i in range(len(hh) - 1, -1, -1)]
+    pts += [(r0 - 4, 0.0)]
+    poly = orient(Polygon(pts), 1)
+    cs = m3.CrossSection([np.array(poly.exterior.coords[:-1])])
+    return m3.Manifold.revolve(cs, 720).translate((0, 0, BODEN_DICKE))
+
 def boden():
-    rb = (R - BODEN_RING + LINIE/2) / 3.0
-    R_out = R + WAND + BODEN_UEBERSTAND
+    r0 = PR[0]
+    rb = (r0 - 2.0) / 3.0
+    R_out = r0 - 3.0
     centers = [(0, 0)]
     for k in range(6):
         t = math.radians(60*k + 30)
@@ -149,7 +193,7 @@ def boden():
         t2 = math.radians(60*k)
         centers.append((math.sqrt(3)*rb*math.cos(t2), math.sqrt(3)*rb*math.sin(t2)))
     lines = unary_union([ring(x, y, rb, BODEN_LINIE) for x, y in centers])
-    inner = Point(0, 0).buffer(3*rb, 64)
+    inner = Point(0, 0).buffer(3*rb - BODEN_LINIE/2, 64)
     holes = [h for h in polys(inner.difference(lines)) if h.area > 3]
     contours = [np.array(orient(Point(0,0).buffer(R_out, 128), 1).exterior.coords[:-1])]
     for h in holes:
@@ -172,16 +216,16 @@ def main():
     rand = m3.Manifold.cylinder(RAND_HOEHE - 0.6, r_out, r_out, seg) - \
            m3.Manifold.cylinder(RAND_HOEHE + 2, r_in, r_in, seg).translate((0, 0, -1))
     rand = rand.translate((0, 0, HOEHE - RAND_HOEHE + 0.3))
-    netz = m3.Manifold.batch_boolean([mantel, bod, rand], m3.OpType.Add)
+    netz = m3.Manifold.batch_boolean([mantel, bod, fuss(), rand], m3.OpType.Add)
     # Oesen radial durch den Rand
     cuts = []
     for k in range(max(STEGE, 1) if STEGE else 4):
         base = 360.0 * k / (STEGE or 4)
-        offs = [0.0] if OESEN_PRO_STEG == 1 else [-7.0, 7.0]
+        offs = [0.0] if OESEN_PRO_STEG == 1 else [-OESE_ABSTAND/2, OESE_ABSTAND/2]
         for o in offs:
             ang = base + math.degrees(o / R)
             cyl = m3.Manifold.cylinder(30, OESE_D/2, OESE_D/2, 48).translate((0, 0, -15))
-            cyl = cyl.rotate((0, 90, 0)).translate((R + 2, 0, HOEHE - OESE_LAGE)).rotate((0, 0, ang))
+            cyl = cyl.rotate((0, 90, 0)).translate((R + 3, 0, HOEHE - OESE_LAGE)).rotate((0, 0, ang))
             cuts.append(cyl)
     netz = netz - m3.Manifold.batch_boolean(cuts, m3.OpType.Add)
     print("Ergebnis status:", netz.status(), "Volumen %.0f cm3" % (netz.volume()/1000), "Dreiecke", netz.num_tri())
